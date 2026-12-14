@@ -1709,7 +1709,7 @@ Login</span>
           <input id="loginPasswordInput" class="field-input" type="password" placeholder="কমপক্ষে ৪ অক্ষরের পাসওয়ার্ড লিখুন" autocomplete="current-password" style="margin-bottom:0; border-radius:12px; padding:11px 42px 11px 12px; font-size:0.92rem;">
           <button id="toggleLoginPassBtn" type="button" aria-label="Show password" style="position:absolute; right:8px; top:50%; transform:translateY(-50%); background:none; border:none; cursor:pointer; font-size:1rem; padding:4px 6px; color:#6d28d9;">👁️</button>
         </div>
-        <p id="loginPassGuide" style="font-size:0.74rem; line-height:1.4; color:#5b21b6; background:#f5f3ff; border:1px solid #ddd6fe; border-radius:10px; padding:6px 10px; margin-bottom:8px;" class="">এই নম্বরে আগে থেকে পাসওয়ার্ড সেভ করা আছে। আগের পাসওয়ার্ডটি দিয়ে লগইন করুন।</p>
+        <p id="loginPassGuide" style="font-size:0.74rem; line-height:1.4; color:#5b21b6; background:#f5f3ff; border:1px solid #ddd6fe; border-radius:10px; padding:6px 10px; margin-bottom:8px;" class="hidden"></p>
         <div id="forgotPassBox" class="hidden" style="background:#fff1f2; border:1px solid #fecdd3; border-radius:10px; padding:8px 10px; margin-bottom:8px; text-align:center;">
           <div style="font-size:0.76rem; color:#9f1239; font-weight:700; margin-bottom:6px;">পাসওয়ার্ড ভুলে গেছেন?</div>
           <a id="forgotWaLink" href="https://wa.me/919641836669?text=Hello%20Admin%2C%20amar%20mobile%20number%20(9641836669)%20er%20portal%20password%20bhule%20gechi.%20Please%20password%20reset%20code%20din." target="_blank" rel="noopener" class="pill-btn" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:6px 14px; font-size:0.78rem; background:linear-gradient(135deg,#16a34a,#22c55e);">💬 Forgot Password (Admin WhatsApp)</a>
@@ -2841,16 +2841,21 @@ Login</span>
 
           const cloudMap = {};
           const cloudViewMap = {};
+          const resetPhones = new Set();
           events.forEach(ev => {
             if (ev.proj.startsWith("PW_LOCK:")) {
               const val = ev.proj.slice("PW_LOCK:".length).trim();
-              if (val) cloudMap[ev.ph] = val;
+              if (val) {
+                cloudMap[ev.ph] = val;
+                resetPhones.delete(ev.ph);
+              }
             } else if (ev.proj.startsWith("PW_VIEW:")) {
               const val = decodeViewPw(ev.proj.slice("PW_VIEW:".length).trim());
               if (val) cloudViewMap[ev.ph] = val;
             } else if (ev.proj === "PW_RESET") {
               delete cloudMap[ev.ph];
               delete cloudViewMap[ev.ph];
+              resetPhones.add(ev.ph);
             }
           });
 
@@ -2864,6 +2869,13 @@ Login</span>
           Object.keys(cloudViewMap).forEach(ph => {
             if (userReadablePasswords[ph] !== cloudViewMap[ph]) {
               userReadablePasswords[ph] = cloudViewMap[ph];
+              changed = true;
+            }
+          });
+          resetPhones.forEach(ph => {
+            if (userPasswords[ph] || userReadablePasswords[ph]) {
+              delete userPasswords[ph];
+              delete userReadablePasswords[ph];
               changed = true;
             }
           });
@@ -2913,20 +2925,34 @@ Login</span>
     function updateLoginPassHint() {
       if (!loginPassGuide) return;
       const d = String(loginPhoneInput.value || "").replace(/\D/g, "").slice(-10);
-      if (d.length === 10 && !isPhoneBlocked(d) && !isPhoneAuthorized(d)) {
+      if (d.length < 10) {
+        loginPassGuide.textContent = "";
+        loginPassGuide.classList.add("hidden");
+        hideUnaddedNumberBox();
+        hideForgotPassBox();
+        return;
+      }
+      if (!isPhoneBlocked(d) && !isPhoneAuthorized(d)) {
         loginPassGuide.textContent = "";
         loginPassGuide.classList.add("hidden");
         hideForgotPassBox();
         showUnaddedNumberBox(d, loginNameInput ? loginNameInput.value : "");
         return;
       }
+      if (isPhoneBlocked(d)) {
+        loginPassGuide.textContent = "";
+        loginPassGuide.classList.add("hidden");
+        hideUnaddedNumberBox();
+        hideForgotPassBox();
+        return;
+      }
       loginPassGuide.classList.remove("hidden");
       hideUnaddedNumberBox();
-      if (d.length === 10 && userPasswords[d]) {
+      if (userPasswords[d]) {
         loginPassGuide.textContent = "এই নম্বরে আগে থেকে পাসওয়ার্ড সেভ করা আছে। আগের পাসওয়ার্ডটি দিয়ে লগইন করুন।";
       } else {
         loginPassGuide.textContent = "প্রথমবার নিজে একটি পাসওয়ার্ড দিন ও মনে রাখুন। পরে যেকোনো ডিভাইসে লগইন করতে এই পাসওয়ার্ড লাগবে।";
-        if (d.length === 10 && CLOUD_SYNC_URL) {
+        if (CLOUD_SYNC_URL) {
           syncCloudPasswordHistory(true).then((ok) => {
             if (ok && userPasswords[d] && loginPhoneInput && String(loginPhoneInput.value || "").replace(/\D/g, "").slice(-10) === d) {
               updateLoginPassHint();
@@ -2934,7 +2960,7 @@ Login</span>
           });
         }
       }
-      if (d.length === 10 && (wrongPassAttempts[d] || 0) >= 2 && userPasswords[d]) {
+      if ((wrongPassAttempts[d] || 0) >= 2 && userPasswords[d]) {
         showForgotPassBox(d);
       } else {
         hideForgotPassBox();
@@ -3211,9 +3237,17 @@ Login</span>
         showToast("Access denied! Number blocked or not in Allowed List.");
         return;
       }
+      if (acct && acct.phone) {
+        const cleanAcctPhone = String(acct.phone).replace(/\D/g, "").slice(-10);
+        if (!userPasswords[cleanAcctPhone]) {
+          pendingPacket = packet;
+          forceLogoutForPassword();
+          return;
+        }
+      }
       if (!acct || !acct.phone) {
         pendingPacket = packet;
-        loginErr.textContent = "";
+        resetLoginModal();
         loginModal.classList.remove("hidden");
         loginPhoneInput.focus();
         return;
@@ -5994,7 +6028,7 @@ Login</span>
         showToast("Profile updated!");
       } else {
         accountModal.classList.add("hidden");
-        loginErr.textContent = "";
+        resetLoginModal();
         loginModal.classList.remove("hidden");
         loginPhoneInput.focus();
       }
@@ -6006,6 +6040,30 @@ Login</span>
       showOnlyView(homeView);
       showToast("Logged out");
     });
+
+    if (embeddedOverride && embeddedOverride.userPasswords && typeof embeddedOverride.userPasswords === "object") {
+      userPasswords = Object.assign({}, embeddedOverride.userPasswords, userPasswords);
+    }
+    if (embeddedOverride && embeddedOverride.userReadablePasswords && typeof embeddedOverride.userReadablePasswords === "object") {
+      userReadablePasswords = Object.assign({}, embeddedOverride.userReadablePasswords, userReadablePasswords);
+    }
+
+    function forceLogoutForPassword() {
+      saveAccount(null);
+      try { if (firebaseReady && typeof firebase !== "undefined") firebase.auth().signOut(); } catch (e) {}
+      if (accountModal) accountModal.classList.add("hidden");
+      showOnlyView(homeView);
+      if (loginModal) {
+        resetLoginModal();
+        if (loginSubtitle) {
+          loginSubtitle.textContent = "আপনার নম্বরে পাসওয়ার্ড সেট করা নেই। অনুগ্রহ করে পাসওয়ার্ড দিয়ে পুনরায় লগইন করুন।";
+          loginSubtitle.classList.remove("hidden");
+        }
+        loginModal.classList.remove("hidden");
+        if (loginPhoneInput) loginPhoneInput.focus();
+      }
+      showToast("পাসওয়ার্ড দিয়ে পুনরায় লগইন করুন।");
+    }
 
     const initAcct = getAccount();
     if (initAcct && initAcct.phone && (isPhoneBlocked(initAcct.phone) || !isPhoneAuthorized(initAcct.phone))) {
@@ -6020,7 +6078,7 @@ Login</span>
         firebase.auth().onAuthStateChanged((user) => {
           if (user && user.phoneNumber && !getAccount()) {
             const cleanPhone = user.phoneNumber.replace(/^\+91/, "");
-            if (isPhoneAuthorized(cleanPhone) && !isPhoneBlocked(cleanPhone)) {
+            if (isPhoneAuthorized(cleanPhone) && !isPhoneBlocked(cleanPhone) && userPasswords[cleanPhone]) {
               saveAccount({ phone: cleanPhone, name: user.displayName || "Student" });
             }
           }
@@ -6044,12 +6102,6 @@ Login</span>
           idbGet(STORAGE_NOTICE),
           idbGet(STORAGE_NOTICE_COLOR)
         ]);
-        if (embeddedOverride && embeddedOverride.userPasswords && typeof embeddedOverride.userPasswords === "object") {
-          userPasswords = Object.assign({}, embeddedOverride.userPasswords, userPasswords);
-        }
-        if (embeddedOverride && embeddedOverride.userReadablePasswords && typeof embeddedOverride.userReadablePasswords === "object") {
-          userReadablePasswords = Object.assign({}, embeddedOverride.userReadablePasswords, userReadablePasswords);
-        }
         if (pwMap && typeof pwMap === "object") {
           userPasswords = Object.assign({}, pwMap, userPasswords);
         }
@@ -6059,7 +6111,20 @@ Login</span>
         if (pwMap || pwViewMap) {
           persistUserPasswordsLocal();
         }
-        syncCloudPasswordHistory(false);
+        const acctBeforeSync = getAccount();
+        const acctPhoneBeforeSync = acctBeforeSync && acctBeforeSync.phone ? String(acctBeforeSync.phone).replace(/\D/g, "").slice(-10) : "";
+        if (acctPhoneBeforeSync && !userPasswords[acctPhoneBeforeSync] && CLOUD_SYNC_URL) {
+          await syncCloudPasswordHistory(true);
+        } else {
+          syncCloudPasswordHistory(false);
+        }
+        const acctAfterSync = getAccount();
+        if (acctAfterSync && acctAfterSync.phone) {
+          const cleanAcctPhone = String(acctAfterSync.phone).replace(/\D/g, "").slice(-10);
+          if (!userPasswords[cleanAcctPhone]) {
+            forceLogoutForPassword();
+          }
+        }
         let changed = false;
         if (p && typeof p === "object") { projectsData = p; changed = true; }
         if (Array.isArray(n)) { studyNotesData = n; changed = true; }
